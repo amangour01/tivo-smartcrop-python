@@ -1,0 +1,41 @@
+# Temporary processing folder
+processing_middleware/
+processing_middleware/*.*
+
+secrets/*
+!secrets/
+
+.vscode/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.idea/
+input/
+checks/
+done_inputs/
+output/
+logs/
+documents/
+# ESLint
+eslint.config.js
+
+output/
+
+# Ruff
+ruff-report.txt
+# Docstring check
+docstring_check.txt
+
+# Security checks with Bandit
+bandit-report.txt
+
+# Standalone test output
+standalone_test_output
+standalone_test_output/*.*
+
+# Project tree
+project_tree.txt
+
+test.py
+uv.lock

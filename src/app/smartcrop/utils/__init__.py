@@ -1,0 +1,2 @@
+"""SmartCrop utilities package."""
+

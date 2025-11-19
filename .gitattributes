@@ -1,0 +1,7 @@
+*.py -text
+*.md -text
+*.yml -text
+*.yaml -text
+*.html -text
+*.gitignore -text
+*.txt -text

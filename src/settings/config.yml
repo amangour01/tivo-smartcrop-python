@@ -1,0 +1,123 @@
+documentation_config:
+  - documentation_path: "src/docs/api_documentation/api.yml"
+processing_middleware:
+  environments:
+    dev:
+      defaults:
+        cleanup_after_days: 7
+        download_chunk_size: 8388608
+        max_retries: 3
+  middleware:
+    local_filesystem:
+      type: "local"
+      client: "local_filesystem"
+      folder_name: "processing_middleware"
+      root_path: "C:\\Users\\e430377"
+    ec2_instance:
+      type: "cloud"
+      client: "ec2_instance"
+      folder_name: "processing_middleware"
+      root_path: "/app/data"
+aws_config:
+  service_accounts:
+    - account_id: "565393058774"
+      dev:
+        dynamodb: "dev--xperi--consolidated-microservices"
+        sqs_queue: "https://sqs.ap-south-1.amazonaws.com/565393058774/dev--xperi--consolidated-microservices"
+        s3_arn: "arn:aws:s3:::xperi-dev"
+        s3_bucket__logs: "s3://xperi-dev/xperi-log-files/"
+        log_group__arn: "arn:aws:logs:ap-south-1:565393058774:log-group:dev--xperi:*"
+      uat:
+        dynamodb: "uat--xperi--consolidated-microservices"
+        sqs_queue: "https://sqs.ap-south-1.amazonaws.com/565393058774/uat--xperi--consolidated-microservices"
+        s3_arn: "arn:aws:s3:::xperi-uat"
+        s3_bucket__logs: "s3://xperi-uat/xperi-log-files/"
+        log_group__arn: "arn:aws:logs:ap-south-1:565393058774:log-group:uat--xperi:*"
+        smartcrop_bucket: "s3://xperi-uat/web_extraction/"
+      prod:
+        dynamodb: "prod--xperi--consolidated-microservices"
+        sqs_queue: "https://sqs.ap-south-1.amazonaws.com/565393058774/prod--xperi--consolidated-microservices"
+        s3_arn: "arn:aws:s3:::xperi-prod"
+        s3_bucket__logs: "s3://xperi-prod/xperi-log-files/"
+        log_group__arn: "arn:aws:logs:ap-south-1:565393058774:log-group:prod--xperi:*"
+database_config:
+  databases:
+    - instance_connection_name: "xperi-db.cpeewi6am5i9.ap-south-1.rds.amazonaws.com"
+      instance_id: "1"
+      db_name: "xperi_dev"
+      db_port: "5432"
+      db_user: "developer"
+filewatcher:
+  s3_sources:
+    - bucket: "straive-external-rmn8p07s"
+      prefix: "staging/SmartCrop/InputFiles/"
+smartcrop_filewatcher_batchjob:
+  s3_access: "N"
+  is_proxy: "N"
+  download_csv_file_name: "image_ingest"
+  output_directory: "C:\\Users\\e430377\\Desktop\\xPery\\SmartCrop_Tool\\tivo-smartcrop-python\\logs"
+  rows_restriction: 500
+  view_name: "vwoutputfile"
+  programimage_table: "smartcrop_programimage"
+  aspectratio_table: "smartcrop_aspectratioimages"
+  imagetype_table: "smartcrop_imagetype_lookup"
+  role_table: "smartcrop_role"
+smartcrop_dumpdata:
+  local_path: "C:\\Users\\e430377\\Desktop\\xPery\\SmartCrop_Tool\\tivo-smartcrop-python\\logs\\dumpdata"
+  filenames:
+    program: "programimage"
+    aspect: "aspectratio"
+    summary: "programimage_audits"
+    audit: "program_audit_reports"
+smartcrop_ftp_config:
+  host: "ftp.rovicorp.com"
+  ports:
+    input: 22
+    output: 21
+    audit: 21
+  credentials:
+    username_b64: "U2NvcGVNZWRpYQ=="
+    password_b64: "ZW50ZW9mZiE0"
+  directories:
+    input: "/ScopeMedia/StraiveInput_DevQA/"
+    output: "/ScopeMedia/StraiveOutput_DevQA/"
+    audit: "/ScopeMedia/StraiveTempOutputFiles/"
+  proxy:
+    host: "172.24.175.125"
+    port: 9090
+    username: ""
+    password: ""
+smartcrop_service:
+  cdn:
+    origin_base_url: "https://straive-external-rmn8p07s.s3.us-east-2.amazonaws.com/"
+    rewrite_base_url: "https://d315onk02caxnh.cloudfront.net/"
+  logging:
+    upload_log_file: "logs/smartcrop_image_upload.log"
+s3_generic_files_config:
+  - name: "source_mapping_list"
+    url: "https://xperi-dev.s3.ap-south-1.amazonaws.com/xperi--generic/source_mapping/source_mapping_list.xlsx"
+mail_management:
+  temp_dir: "/tmp/downloads"
+data_transformation:
+  libreoffice_path: "/usr/bin/libreoffice"
+  xml_schema_config:
+    simplytv: "src/app/data_transformation/common/schema/simplytv.xsd"
+    reportv: "src/app/data_transformation/common/schema/reportv.xsd"
+    A&EHD-E: "src/app/data_transformation/common/schema/A&EHD-E_17962.xsd"
+    LIFEHD-E: "src/app/data_transformation/common/schema/LIFEHD-E_438.xsd"
+    STARZHD-E: "src/app/data_transformation/common/schema/STARZHD-E_12904.xsd"
+    STARZKHD-E: "src/app/data_transformation/common/schema/STARZKHD-E_19917.xsd"
+    target_schema: "src/app/data_transformation/common/schema/target_schema/schInternalListingsXML.xsd"
+  provider_config:
+    reportv:
+      country_config_path: "src/app/data_transformation/settings/reportv/country_config.json"
+    generic:
+      country_config_path: "src/app/data_transformation/settings/generic_config/xml_to_html_config.json"
+  transformation_availablity: "src/data/transformation_availablity.json"
+  buzzcollect_source_list: "src/data/buzzcollect_source_list.json"
+  transformation_file_format: "src/data/transformation_mapping.json"
+smartcrop_filewatcher_settings:
+  provider_file_type:
+    group_a: [ "PressSite" ]
+    group_b: [ "Sling", "VRT_Movies", "VRT_SeriesMaster", "VRT_SeriesEpisodes", "VRT_OTO", "RTL_Movies", "RTL_SeriesMaster", "RTL_SeriesEpisodes", "RTL_OTO", "FranceTV_Movies", "FranceTV_SeriesMaster", "FranceTV_SeriesEpisodes", "FranceTV_OTO", "ABGroup_Movies", "ABGroup_SeriesMaster", "ABGroup_SeriesEpisodes", "ABGroup_OTO", "Medialaan_Movies", "Medialaan_SeriesMaster", "Medialaan_SeriesEpisodes", "Medialaan_OTO", "KGVT_FOX_Movies", "KGVT_FOX_SeriesMaster", "KGVT_FOX_SeriesEpisodes", "KGVT_FOX_OTO", "AT32_Movies", "AT32_SeriesEpisodes", "AT32_SeriesMaster", "ATND_Movies", "ATND_SeriesEpisodes", "ATND_SeriesMaster", "TivoPlex_SeriesEpisodes", "TivoPlex_SeriesMaster", "TivoPlex_Movies", "TivoPlex_OTO", "TMDB_SeriesEpisodes", "TMDB_SeriesMaster", "TMDB_Movies", "TMDB_KGVT_SeriesEpisodes", "TMDB_KGVT_SeriesMaster", "GVIDI_Movies", "GVIDI_SeriesMaster", "GVIDI_SeriesEpisodes", "GVIDI_OTO", "MVP_Movies", "MVP_SeriesMaster", "MVP_SeriesEpisodes", "MVP", "HYPERLOCAL", "REDBOX_KGVT_SERIESMASTER", "REDBOX_KGVT_SERIESEPISODES", "REDBOX_KGVT_MOVIES", "SHOWTIME_KGVT_SERIESEPISODES", "SHOWTIME_KGVT_MOVIES", "TMDB_KGVT_Movies", "GVIDI", "Content_Movies"]
+    group_c: [ "Email" ]
