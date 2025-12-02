@@ -42,8 +42,3 @@ class BatchJobConfig:
     is_proxy: bool
     origin_base_url: str
     rewrite_base_url: str
-    view_name: str
-    programimage_table: str
-    aspectratio_table: str
-    imagetype_table: str
-    role_table: str

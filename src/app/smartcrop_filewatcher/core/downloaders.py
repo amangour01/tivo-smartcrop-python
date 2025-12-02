@@ -80,22 +80,38 @@ class S3Downloader:
         self.local_dir = local_dir or app_settings["processing_middleware"]["local_filesystem"][
             "root_path"
         ]
-        s3 = boto3.client("s3")
-        self.s3 = s3
+        self.s3 = boto3.client("s3")
         self.sources: List[dict] = app_settings.get("filewatcher", {}).get("s3_sources", [])
         logger.log_agnostic(
             "INFO",
             f"S3Downloader initialized with target dir {self.local_dir} and {len(self.sources)} sources",
         )
 
-    def download(self) -> bool:
+    def download(self) -> dict:
+        """Download eligible files and provide a summary payload."""
+        summary = {
+            "total_sources": len(self.sources),
+            "total_files": 0,
+            "new_files": 0,
+            "existing_files": 0,
+            "new_filenames": [],
+            "run_status": "pending",
+        }
         try:
             _ensure_dir(self.local_dir)
-            any_downloaded = False
             logger.log_agnostic(
                 "INFO",
                 f"Starting S3 download cycle into {self.local_dir} for {len(self.sources)} sources",
             )
+            if not self.sources:
+                summary["run_status"] = "no_sources"
+                logger.log_agnostic("INFO", "S3 download skipped; no sources configured")
+                return {
+                    "status": "success",
+                    "message": "No S3 sources configured for download.",
+                    "data": summary,
+                }
+
             for src in self.sources:
                 bucket = src.get("bucket")
                 prefix = src.get("prefix", "")
@@ -113,9 +129,11 @@ class S3Downloader:
                                 f"Skipping non-Excel object {key} in bucket {bucket}",
                             )
                             continue
+                        summary["total_files"] += 1
                         filename = os.path.basename(key)
                         last_modified = obj["LastModified"]
                         if not _insert_smartcrop_uploadfiles_if_new(filename, last_modified):
+                            summary["existing_files"] += 1
                             logger.log_agnostic(
                                 "INFO",
                                 f"Skipping download for {filename}; already handled",
@@ -127,17 +145,32 @@ class S3Downloader:
                         logger.log_agnostic(
                             "INFO", f"Downloaded from S3: s3://{bucket}/{key} -> {dest_path}"
                         )
-                        any_downloaded = True
+                        summary["new_files"] += 1
+                        summary["new_filenames"].append(filename)
+
+            if summary["new_files"]:
+                summary["run_status"] = "new_files_downloaded"
+                message = f"Downloaded {summary['new_files']} new S3 file(s)."
+            else:
+                summary["run_status"] = "no_new_files"
+                message = "No new S3 files to download."
+
             logger.log_agnostic(
                 "INFO",
                 "S3 download cycle complete; files downloaded"
-                if any_downloaded
+                if summary["new_files"]
                 else "S3 download cycle complete; no new files",
             )
-            return any_downloaded
-        except Exception as e:  # noqa: BLE001
-            logger.log_agnostic("ERROR", f"S3 download error: {e}")
-            return False
+            return {"status": "success", "message": message, "data": summary}
+        except Exception as exc:  # noqa: BLE001
+            summary["run_status"] = "error"
+            summary["error"] = str(exc)
+            logger.log_agnostic("ERROR", f"S3 download error: {exc}")
+            return {
+                "status": "error",
+                "message": f"S3 download failed: {exc}",
+                "data": summary,
+            }
 
 
 class SFTPDownloader:
@@ -178,24 +211,37 @@ class SFTPDownloader:
             f"SFTPDownloader initialized with target dir {self.local_dir} and {len(self.sources)} sources",
         )
 
-    @staticmethod
-    def _b64decode(value: str) -> str:
-        return base64.b64decode(value).decode("utf-8")
-
-    def download(self) -> bool:
+    def download(self) -> dict:
+        """Download eligible files and provide a summary payload."""
+        summary = {
+            "total_sources": len(self.sources),
+            "total_files": 0,
+            "new_files": 0,
+            "existing_files": 0,
+            "new_filenames": [],
+            "run_status": "pending",
+        }
         try:
             _ensure_dir(self.local_dir)
-            any_downloaded = False
             logger.log_agnostic(
                 "INFO",
                 f"Starting SFTP download cycle into {self.local_dir} for {len(self.sources)} sources",
             )
+            if not self.sources:
+                summary["run_status"] = "no_sources"
+                logger.log_agnostic("INFO", "SFTP download skipped; no sources configured")
+                return {
+                    "status": "success",
+                    "message": "No SFTP sources configured for download.",
+                    "data": summary,
+                }
+
             for src in self.sources:
                 host = src.get("host")
                 port = int(src.get("port", 22))
                 remote_dir = src.get("remote_dir")
-                username = self._b64decode(src.get("username_b64"))
-                password = self._b64decode(src.get("password_b64"))
+                username = base64.b64decode(src.get("username_b64")).decode("utf-8")
+                password = base64.b64decode(src.get("password_b64")).decode("utf-8")
                 logger.log_agnostic(
                     "INFO",
                     f"Connecting to SFTP host={host} port={port} remote_dir={remote_dir}",
@@ -232,8 +278,10 @@ class SFTPDownloader:
                                     f"Skipping non-Excel file {name} in SFTP directory {remote_dir}",
                                 )
                                 continue
+                            summary["total_files"] += 1
                             last_write = datetime.fromtimestamp(entry.st_mtime, timezone.utc)
                             if not _insert_smartcrop_uploadfiles_if_new(name, last_write):
+                                summary["existing_files"] += 1
                                 logger.log_agnostic(
                                     "INFO",
                                     f"Skipping download for {name}; already handled",
@@ -247,7 +295,8 @@ class SFTPDownloader:
                             logger.log_agnostic(
                                 "INFO", f"Downloaded from SFTP: {remote_path} -> {local_path}"
                             )
-                            any_downloaded = True
+                            summary["new_files"] += 1
+                            summary["new_filenames"].append(name)
                         logger.log_agnostic(
                             "INFO",
                             f"Completed directory scan for {remote_dir}",
@@ -255,13 +304,27 @@ class SFTPDownloader:
                     finally:
                         sftp.close()
                         logger.log_agnostic("INFO", f"SFTP session closed for host {host}")
+
+            if summary["new_files"]:
+                summary["run_status"] = "new_files_downloaded"
+                message = f"Downloaded {summary['new_files']} new SFTP file(s)."
+            else:
+                summary["run_status"] = "no_new_files"
+                message = "No new SFTP files to download."
+
             logger.log_agnostic(
                 "INFO",
                 "SFTP download cycle complete; files downloaded"
-                if any_downloaded
+                if summary["new_files"]
                 else "SFTP download cycle complete; no new files",
             )
-            return any_downloaded
-        except Exception as e:  # noqa: BLE001
-            logger.log_agnostic("ERROR", f"SFTP download error: {e}")
-            return False
+            return {"status": "success", "message": message, "data": summary}
+        except Exception as exc:  # noqa: BLE001
+            summary["run_status"] = "error"
+            summary["error"] = str(exc)
+            logger.log_agnostic("ERROR", f"SFTP download error: {exc}")
+            return {
+                "status": "error",
+                "message": f"SFTP download failed: {exc}",
+                "data": summary,
+            }

@@ -50,6 +50,14 @@ class BatchJobDataService:
                 resolved = await self._data_access.resolve_missing_image_type(image_id, int(row["link_object_id"]))
                 if resolved:
                     image_type_id, image_type = resolved
+                    logger.log_agnostic(
+                        level="INFO",
+                        message=(
+                            "Resolved missing image type during batch preparation | "
+                            f"image_id={image_id}, program_id={int(row['link_object_id'])}, "
+                            f"image_type_id={image_type_id}"
+                        ),
+                    )
 
             processed_rows.append(
                 OutputFileRow(
@@ -68,6 +76,10 @@ class BatchJobDataService:
             )
             image_ids.append(image_id)
 
+        logger.log_agnostic(
+            level="INFO",
+            message=f"Prepared SmartCrop batch job rows | row_count={len(processed_rows)}",
+        )
         return processed_rows, image_ids
 
     @staticmethod

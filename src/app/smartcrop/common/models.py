@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 
 class ResponseModel(BaseModel):
@@ -112,21 +112,68 @@ class CropedImageInfoResponse(BaseModel):
 class CroppedImageRequest(BaseModel):
     """Request payload describing a single cropped rendition to persist."""
 
-    id: int = Field(alias="Id") # id from aspectratio table
-    image_id: int = Field(alias="ImageId") # id from programimage table
-    program_id: int = Field(alias="ProgramId")
-    ratio: str = Field(alias="Ratio")
-    base64: Optional[str] = Field(default=None, alias="Base64")
-    image_url: Optional[str] = Field(default=None, alias="ImageUrl")
-    status: int = Field(alias="Status")
-    language_id: Optional[int] = Field(default=None, alias="language_id")
-    image_type_id: Optional[int] = Field(default=None, alias="image_type_id")
-    public_url: Optional[str] = Field(default=None, alias="publicurl")
-    crop_image_width: Optional[int] = Field(default=None, alias="CropImageWidth")
-    crop_image_height: Optional[int] = Field(default=None, alias="CropImageHeight")
-    crop_image_position: Optional[str] = Field(default=None, alias="CropImagePosition")
+    id: int = Field(
+        alias="Id",
+        validation_alias=AliasChoices("Id", "id"),
+    )  # id from aspectratio table
+    image_id: int = Field(
+        alias="ImageId",
+        validation_alias=AliasChoices("ImageId", "imageId", "image_id"),
+    )  # id from programimage table
+    program_id: int = Field(
+        alias="ProgramId",
+        validation_alias=AliasChoices("ProgramId", "programId", "program_id"),
+    )
+    ratio: str = Field(alias="Ratio", validation_alias=AliasChoices("Ratio", "ratio"))
+    base64: Optional[str] = Field(
+        default=None,
+        alias="Base64",
+        validation_alias=AliasChoices("Base64", "base64"),
+    )
+    image_url: Optional[str] = Field(
+        default=None,
+        alias="ImageUrl",
+        validation_alias=AliasChoices("ImageUrl", "imageUrl", "image_url"),
+    )
+    status: int = Field(alias="Status", validation_alias=AliasChoices("Status", "status"))
+    language_id: Optional[int] = Field(
+        default=None,
+        alias="language_id",
+        validation_alias=AliasChoices("language_id", "LanguageId", "languageId"),
+    )
+    image_type_id: Optional[int] = Field(
+        default=None,
+        alias="image_type_id",
+        validation_alias=AliasChoices(
+            "image_type_id", "ImageTypeId", "imageTypeId"
+        ),
+    )
+    public_url: Optional[str] = Field(
+        default=None,
+        alias="publicurl",
+        validation_alias=AliasChoices("publicurl", "PublicUrl", "publicUrl"),
+    )
+    crop_image_width: Optional[int] = Field(
+        default=None,
+        alias="CropImageWidth",
+        validation_alias=AliasChoices("CropImageWidth", "cropImageWidth"),
+    )
+    crop_image_height: Optional[int] = Field(
+        default=None,
+        alias="CropImageHeight",
+        validation_alias=AliasChoices("CropImageHeight", "cropImageHeight"),
+    )
+    crop_image_position: Optional[str] = Field(
+        default=None,
+        alias="CropImagePosition",
+        validation_alias=AliasChoices("CropImagePosition", "cropImagePosition"),
+    )
     crop_image_cropped_position: Optional[str] = Field(
-        default=None, alias="CropImageCroppedPosition"
+        default=None,
+        alias="CropImageCroppedPosition",
+        validation_alias=AliasChoices(
+            "CropImageCroppedPosition", "cropImageCroppedPosition"
+        ),
     )
 
     model_config = ConfigDict(populate_by_name=True)
@@ -135,17 +182,54 @@ class CroppedImageRequest(BaseModel):
 class SavedCropedImagesInfoRequest(BaseModel):
     """Request item to save cropped images for a program/image."""
 
-    id: int = Field(alias="Id")  # id from programimage table
-    program_id: int = Field(alias="ProgramId")
-    image_type_id: int = Field(alias="ImageTypeId")
-    image_language_id: int = Field(alias="ImageLanuageId")
-    status: int = Field(alias="Status")
-    current_state: int = Field(alias="CurrentState")
-    previous_state: int = Field(alias="PreviousState")
-    reason_id: int = Field(alias="ReasonId")
-    user_id: int = Field(alias="UserId")
+    id: int = Field(
+        alias="Id",
+        validation_alias=AliasChoices("Id", "id"),
+    )  # id from programimage table
+    program_id: int = Field(
+        alias="ProgramId",
+        validation_alias=AliasChoices("ProgramId", "programId", "program_id"),
+    )
+    image_type_id: int = Field(
+        alias="ImageTypeId",
+        validation_alias=AliasChoices("ImageTypeId", "imageTypeId", "image_type_id"),
+    )
+    image_language_id: int = Field(
+        alias="ImageLanuageId",
+        validation_alias=AliasChoices(
+            "ImageLanuageId",
+            "ImageLanguageId",
+            "imageLanguageId",
+            "imageLanuageId",
+            "image_language_id",
+        ),
+    )
+    status: int = Field(alias="Status", validation_alias=AliasChoices("Status", "status"))
+    current_state: int = Field(
+        default=0,
+        alias="CurrentState",
+        validation_alias=AliasChoices("CurrentState", "currentState", "current_state"),
+    )
+    previous_state: int = Field(
+        default=0,
+        alias="PreviousState",
+        validation_alias=AliasChoices(
+            "PreviousState", "previousState", "previous_state"
+        ),
+    )
+    reason_id: int = Field(
+        default=0,
+        alias="ReasonId",
+        validation_alias=AliasChoices("ReasonId", "reasonId", "reason_id"),
+    )
+    user_id: int = Field(
+        alias="UserId",
+        validation_alias=AliasChoices("UserId", "userId", "user_id"),
+    )
     cropped_images: List[CroppedImageRequest] = Field(
-        default_factory=list, alias="CroppedImages"
+        default_factory=list,
+        alias="CroppedImages",
+        validation_alias=AliasChoices("CroppedImages", "croppedImages"),
     )
 
     model_config = ConfigDict(populate_by_name=True)

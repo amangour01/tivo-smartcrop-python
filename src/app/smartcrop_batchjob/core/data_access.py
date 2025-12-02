@@ -18,7 +18,7 @@ class BatchJobDataAccess:
         """Initialise the data access component.
 
         Args:
-            config: Runtime configuration for table and view names.
+            config: Runtime configuration for batch job behaviour.
         """
 
         self._config = config
@@ -26,19 +26,31 @@ class BatchJobDataAccess:
 
     async def fetch_output_rows(self) -> List[dict]:
         """Fetch eligible rows from the output view.
+        Fetch all images those are operator approved(status=2,current_state=0) and pending CSV export.
 
         Returns:
             List of rows ordered by `imageid`.
         """
 
-        query = f"SELECT * FROM {self._config.view_name} ORDER BY imageid;"
-        df = await self._db.execute_query_async(query)
+        query = "SELECT * FROM view_smartcrop_outputfile ORDER BY imageid;"
+        try:
+            df = await self._db.execute_query_async(query)
+        except Exception as exc:  # noqa: BLE001
+            logger.log_agnostic(
+                level="ERROR",
+                message=f"Failed to fetch SmartCrop batch output rows | error={exc}",
+            )
+            raise
         records = [] if df is None or df.empty else df.to_dict(orient="records")
 
         if not records:
             await self._maybe_process_operator_rejected()
             return []
 
+        logger.log_agnostic(
+            level="INFO",
+            message=f"Fetched SmartCrop batch output rows | row_count={len(records)}",
+        )
         return self._apply_row_restriction(records)
 
     async def update_output_filenames(self, filename: str, image_ids: Iterable[int]) -> None:
@@ -60,13 +72,30 @@ class BatchJobDataAccess:
 
         id_list = ", ".join(str(i) for i in ids)
         query = (
-            f"UPDATE {self._config.programimage_table} "
+            "UPDATE smartcrop_programimage "
             "SET image_file_name = :filename, status = 4, datemodified = NOW() "
             f"WHERE id IN ({id_list}) "
             "AND status = :default_status AND currentstate = 0 "
             "AND image_file_name IS NOT NULL;"
         )
-        await self._db.execute_query_async(query, {"filename": filename, "default_status": default_status})
+        try:
+            await self._db.execute_query_async(query, {"filename": filename, "default_status": default_status})
+        except Exception as exc:  # noqa: BLE001
+            logger.log_agnostic(
+                level="ERROR",
+                message=(
+                    "Failed to update SmartCrop batch output filenames | "
+                    f"image_id_count={len(ids)}, error={exc}"
+                ),
+            )
+            raise
+        logger.log_agnostic(
+            level="INFO",
+            message=(
+                "Updated SmartCrop batch output filenames | "
+                f"image_id_count={len(ids)}, filename={filename}"
+            ),
+        )
 
     async def resolve_missing_image_type(self, image_id: int, program_id: int) -> Optional[tuple[str, str]]:
         """Resolve missing image type IDs for aspect ratio rows.
@@ -80,13 +109,25 @@ class BatchJobDataAccess:
         """
 
         program_query = text(
-            f"""
+            """
             SELECT image_type_id
-            FROM {self._config.programimage_table}
+            FROM smartcrop_programimage
             WHERE id = :image_id AND link_object_id = :program_id;
             """
         )
-        program_df = await self._db.execute_query_async(program_query, {"image_id": image_id, "program_id": program_id})
+        try:
+            program_df = await self._db.execute_query_async(
+                program_query, {"image_id": image_id, "program_id": program_id}
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.log_agnostic(
+                level="ERROR",
+                message=(
+                    "Failed to load program image for type resolution | "
+                    f"image_id={image_id}, program_id={program_id}, error={exc}"
+                ),
+            )
+            raise
         program_rows = [] if program_df is None or program_df.empty else program_df.to_dict(orient="records")
         if not program_rows:
             return None
@@ -95,32 +136,50 @@ class BatchJobDataAccess:
         if not image_type_id:
             return None
 
-        await self._db.execute_query_async(
-            text(
-                f"""
-                UPDATE {self._config.aspectratio_table}
-                SET image_type_id = :image_type_id
-                WHERE programid = :program_id AND imageid = :image_id AND image_type_id = 0;
-                """
-            ),
-            {"image_type_id": image_type_id, "program_id": program_id, "image_id": image_id},
-        )
+        try:
+            await self._db.execute_query_async(
+                text(
+                    """
+                    UPDATE smartcrop_aspectratioimages
+                    SET image_type_id = :image_type_id
+                    WHERE programid = :program_id AND imageid = :image_id AND image_type_id = 0;
+                    """
+                ),
+                {"image_type_id": image_type_id, "program_id": program_id, "image_id": image_id},
+            )
 
-        lookup_df = await self._db.execute_query_async(
-            text(
-                f"""
-                SELECT title
-                FROM {self._config.imagetype_table}
-                WHERE id = :image_type_id;
-                """
-            ),
-            {"image_type_id": image_type_id},
-        )
+            lookup_df = await self._db.execute_query_async(
+                text(
+                    """
+                    SELECT title
+                    FROM smartcrop_imagetype_lookup
+                    WHERE id = :image_type_id;
+                    """
+                ),
+                {"image_type_id": image_type_id},
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.log_agnostic(
+                level="ERROR",
+                message=(
+                    "Failed to update or lookup image type during batch processing | "
+                    f"image_id={image_id}, program_id={program_id}, error={exc}"
+                ),
+            )
+            raise
         lookup_rows = [] if lookup_df is None or lookup_df.empty else lookup_df.to_dict(orient="records")
         if not lookup_rows:
             return None
 
-        return str(image_type_id), lookup_rows[0]["title"]
+        resolved = (str(image_type_id), lookup_rows[0]["title"])
+        logger.log_agnostic(
+            level="INFO",
+            message=(
+                "Resolved image type information for SmartCrop batch job | "
+                f"image_id={image_id}, program_id={program_id}, image_type_id={resolved[0]}"
+            ),
+        )
+        return resolved
 
     def _apply_row_restriction(self, records: List[dict]) -> List[dict]:
         """Apply the legacy row restriction logic to mirror .NET behaviour.
@@ -155,27 +214,50 @@ class BatchJobDataAccess:
         """
 
         query = text(
-            f"""
+            """
             SELECT status
-            FROM {self._config.role_table}
-            WHERE rolename = 'qa';
+            FROM smartcrop_role
+            WHERE role = 'qa';
             """
         )
-        df = await self._db.execute_query_async(query)
+        try:
+            df = await self._db.execute_query_async(query)
+        except Exception as exc:  # noqa: BLE001
+            logger.log_agnostic(
+                level="ERROR",
+                message=f"Failed to resolve QA active status for SmartCrop batch job | error={exc}",
+            )
+            raise
         rows = [] if df is None or df.empty else df.to_dict(orient="records")
         if not rows:
             return False
-        return str(rows[0]["status"]).lower() == "active"
+        active = str(rows[0]["status"]).lower() == "active"
+        logger.log_agnostic(
+            level="INFO",
+            message=f"Evaluated QA active status for SmartCrop batch job | active={active}",
+        )
+        return active
 
     async def _mark_operator_rejected(self) -> None:
         """Update operator rejected statuses to match legacy behaviour."""
 
-        await self._db.execute_query_async(
-            text(
-                f"""
-                UPDATE {self._config.programimage_table}
-                SET status = 5, currentstate = 99, datemodified = NOW()
-                WHERE status = 1 AND currentstate = 99;
-                """
+        try:
+            await self._db.execute_query_async(
+                text(
+                    """
+                    UPDATE smartcrop_programimage
+                    SET status = 5, currentstate = 99, datemodified = NOW()
+                    WHERE status = 1 AND currentstate = 99;
+                    """
+                )
             )
+        except Exception as exc:  # noqa: BLE001
+            logger.log_agnostic(
+                level="ERROR",
+                message=f"Failed to mark operator rejected program images | error={exc}",
+            )
+            raise
+        logger.log_agnostic(
+            level="INFO",
+            message="Marked operator rejected program images during batch job run",
         )

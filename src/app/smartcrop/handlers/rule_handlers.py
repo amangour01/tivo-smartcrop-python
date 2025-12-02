@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends
 from src.app.smartcrop.common.models import ResponseModel, Rule
 from src.app.smartcrop.core.services import RuleService
 from src.common.responses import CustomJSONResponse
+from src.core.log import logger
 
 router = APIRouter(prefix="/rule", tags=["Rule"])
 
@@ -25,7 +26,31 @@ def get_rule_service() -> RuleService:
 async def create(rule: Dict, svc: RuleService = Depends(get_rule_service)) -> CustomJSONResponse:
     """Create a rule."""
 
-    result = await svc.create(Rule(**rule))
+    logger.log_agnostic(
+        level="INFO",
+        message=(
+            "Received rule create request | "
+            f"status={rule.get('status')}, percentage={rule.get('percentage')}"
+        ),
+    )
+    try:
+        result = await svc.create(Rule(**rule))
+    except Exception as exc:  # noqa: BLE001
+        logger.log_agnostic(
+            level="ERROR",
+            message=(
+                "Rule create failed | "
+                f"status={rule.get('status')}, percentage={rule.get('percentage')}, error={exc}"
+            ),
+        )
+        raise
+    logger.log_agnostic(
+        level="INFO",
+        message=(
+            "Rule create succeeded | "
+            f"status={rule.get('status')}, percentage={rule.get('percentage')}"
+        ),
+    )
     return CustomJSONResponse(ResponseModel(data=result).model_dump())
 
 
@@ -33,7 +58,22 @@ async def create(rule: Dict, svc: RuleService = Depends(get_rule_service)) -> Cu
 async def delete(rule: Dict, svc: RuleService = Depends(get_rule_service)) -> CustomJSONResponse:
     """Delete a rule."""
 
-    result = await svc.delete(Rule(**rule))
+    logger.log_agnostic(
+        level="INFO",
+        message=f"Received rule delete request | rule_id={rule.get('id')}",
+    )
+    try:
+        result = await svc.delete(Rule(**rule))
+    except Exception as exc:  # noqa: BLE001
+        logger.log_agnostic(
+            level="ERROR",
+            message=f"Rule delete failed | rule_id={rule.get('id')}, error={exc}",
+        )
+        raise
+    logger.log_agnostic(
+        level="INFO",
+        message=f"Rule delete succeeded | rule_id={rule.get('id')}",
+    )
     return CustomJSONResponse(ResponseModel(data=result).model_dump())
 
 
@@ -41,7 +81,22 @@ async def delete(rule: Dict, svc: RuleService = Depends(get_rule_service)) -> Cu
 async def update(rule: Dict, svc: RuleService = Depends(get_rule_service)) -> CustomJSONResponse:
     """Update a rule."""
 
-    result = await svc.update(Rule(**rule))
+    logger.log_agnostic(
+        level="INFO",
+        message=f"Received rule update request | rule_id={rule.get('id')}",
+    )
+    try:
+        result = await svc.update(Rule(**rule))
+    except Exception as exc:  # noqa: BLE001
+        logger.log_agnostic(
+            level="ERROR",
+            message=f"Rule update failed | rule_id={rule.get('id')}, error={exc}",
+        )
+        raise
+    logger.log_agnostic(
+        level="INFO",
+        message=f"Rule update succeeded | rule_id={rule.get('id')}",
+    )
     return CustomJSONResponse(ResponseModel(data=result).model_dump())
 
 
@@ -49,5 +104,17 @@ async def update(rule: Dict, svc: RuleService = Depends(get_rule_service)) -> Cu
 async def get_rules(svc: RuleService = Depends(get_rule_service)) -> CustomJSONResponse:
     """List rules."""
 
-    items: List[Dict] = await svc.get()
+    logger.log_agnostic(level="INFO", message="Received rule list request")
+    try:
+        items: List[Dict] = await svc.get()
+    except Exception as exc:  # noqa: BLE001
+        logger.log_agnostic(
+            level="ERROR",
+            message=f"Rule list retrieval failed | error={exc}",
+        )
+        raise
+    logger.log_agnostic(
+        level="INFO",
+        message=f"Rule list retrieval succeeded | count={len(items)}",
+    )
     return CustomJSONResponse(ResponseModel(data=items).model_dump())

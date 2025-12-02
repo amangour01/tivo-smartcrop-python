@@ -7,7 +7,7 @@ selects provider parser based on filename prefixes/groups, and persists data.
 from __future__ import annotations
 
 import os
-from typing import Dict, List, Tuple
+from typing import List, Tuple
 from src.core.log import logger
 from src.settings.config import app_settings
 from src.cloud_services.aws.storage_utils import handle_s3_file
@@ -61,51 +61,119 @@ class FileService:
                     p = "PressSite"
                 return p, PressSiteProvider() if p.lower() in ("presssite", "tmdb", "gvidi") else PressSiteProvider()
         for p in self.group_b:
-            if lower.startswith(p.lower()):
+            p = p.lower()
+            if lower.startswith(p):
                 return p, SlingProvider()
         for p in self.group_c:
             if lower.startswith(p.lower()):
                 return p, EmailProvider()
         return "", None
 
-    async def run_local_folder(self, folder_path: str) -> bool:
-        """Process all Excel files in a local folder path.
+    async def run_local_folder(self, folder_path: str) -> dict:
+        """Process all Excel files in a local folder path and return activity counts.
 
         Args:
-            folder_path: Local path containing downloaded Excel files
+            folder_path: Local path containing downloaded Excel files.
+
+        Returns:
+            dict: Summary including file-level record counts and total records persisted.
         """
+        summary = {
+            "folder_path": folder_path,
+            "total_files": 0,
+            "processed_files": [],
+            "total_records": 0,
+            "run_status": "pending",
+        }
         try:
             if not os.path.isdir(folder_path):
-                logger.log_agnostic(
-                    "WARNING",
-                    f"Please make sure the InputFolder [{folder_path}] exists, then restart the service.",
+                message = (
+                    f"Input folder [{folder_path}] does not exist. "
+                    "Please make sure the path is correct and accessible."
                 )
-                return False
+                summary["run_status"] = "missing_folder"
+                summary["error"] = message
+                logger.log_agnostic("WARNING", message)
+                return {"status": "error", "message": message, "data": summary}
 
             file_names = [f for f in os.listdir(folder_path) if f.lower().endswith((".xlsx", ".xls"))]
+            summary["total_files"] = len(file_names)
+
+            if not file_names:
+                summary["run_status"] = "no_files"
+                return {
+                    "status": "success",
+                    "message": "No Excel files found to process.",
+                    "data": summary,
+                }
+
             for file_name in file_names:
                 full_path = os.path.join(folder_path, file_name)
                 prov_name, reader = self._detect_provider(file_name)
+                file_summary = {
+                    "file_name": file_name,
+                    "provider": prov_name,
+                    "records_detected": 0,
+                    "records_saved": 0,
+                    "status": "pending",
+                }
+
                 if not reader:
+                    file_summary["status"] = "no_provider"
+                    file_summary["detail"] = "No matching provider found for filename pattern."
                     logger.log_agnostic("INFO", f"No provider matched for file: {file_name}")
+                    summary["processed_files"].append(file_summary)
                     continue
 
                 records = reader.read_excel(full_path, file_name, prov_name)
-                if records:
-                    ok, _ = self.data_service.save_data(records)
-                    if ok:
-                        logger.log_agnostic(
-                            "INFO", f"Successfully inserted rows for file: {file_name}"
-                        )
-                    else:
-                        logger.log_agnostic(
-                            "ERROR", f"Failed to persist rows for file: {file_name}"
-                        )
+                record_count = len(records) if records else 0
+                file_summary["records_detected"] = record_count
+
+                if not records:
+                    file_summary["status"] = "no_records"
+                    file_summary["detail"] = "File contained no readable records."
+                    logger.log_agnostic("INFO", f"{prov_name} file has empty or invalid value")
+                    summary["processed_files"].append(file_summary)
+                    continue
+
+                ok, details = self.data_service.save_data(records)
+                if ok:
+                    file_summary["status"] = "processed"
+                    file_summary["records_saved"] = record_count
+                    logger.log_agnostic("INFO", f"Successfully inserted rows for file: {file_name}")
                 else:
-                    logger.log_agnostic(
-                        "INFO", f"{prov_name} file has empty or invalid value"
-                    )
-            return True
-        except Exception as e:  # noqa: BLE001
-            logger.log_agnostic("ERROR", f"Input data exception: {e}")
-            return False
+                    detail_msg = details.get("message") if isinstance(details, dict) else str(details)
+                    file_summary["status"] = "save_failed"
+                    file_summary["detail"] = detail_msg or "Failed to persist rows."
+                    logger.log_agnostic("ERROR", f"Failed to persist rows for file: {file_name}: {detail_msg}")
+
+                summary["processed_files"].append(file_summary)
+
+            summary["total_records"] = sum(item["records_saved"] for item in summary["processed_files"])
+
+            failure_statuses = {"save_failed", "no_provider"}
+            if any(item["status"] in failure_statuses for item in summary["processed_files"]):
+                summary["run_status"] = "partial_failure"
+                message = "Processed files with one or more failures. Review data for details."
+                return {"status": "error", "message": message, "data": summary}
+
+            if summary["total_records"]:
+                summary["run_status"] = "processed"
+                message = (
+                    f"Processed {len(summary['processed_files'])} file(s) with "
+                    f"{summary['total_records']} record(s) saved."
+                )
+            else:
+                summary["run_status"] = "no_records_saved"
+                message = "Processed files but no records were saved."
+
+            return {"status": "success", "message": message, "data": summary}
+        except Exception as exc:  # noqa: BLE001
+            summary["run_status"] = "error"
+            summary["error"] = str(exc)
+            logger.log_agnostic("ERROR", f"Input data exception: {exc}")
+            return {
+                "status": "error",
+                "message": f"Failed to process local folder: {exc}",
+                "data": summary,
+            }

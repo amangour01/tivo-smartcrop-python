@@ -73,13 +73,14 @@ smartcrop_ftp_config:
   host: "ftp.rovicorp.com"
   ports:
     input: 22
-    output: 21
-    audit: 21
+    output: 22
+    audit: 22
   credentials:
     username_b64: "U2NvcGVNZWRpYQ=="
     password_b64: "ZW50ZW9mZiE0"
   directories:
-    input: "/ScopeMedia/StraiveInput_DevQA/"
+    # input: "/ScopeMedia/StraiveInput_DevQA/"
+    input: "/ScopeMedia/StraiveInputFiles/"
     output: "/ScopeMedia/StraiveOutput_DevQA/"
     audit: "/ScopeMedia/StraiveTempOutputFiles/"
   proxy:
@@ -119,5 +120,5 @@ data_transformation:
 smartcrop_filewatcher_settings:
   provider_file_type:
     group_a: [ "PressSite" ]
-    group_b: [ "Sling", "VRT_Movies", "VRT_SeriesMaster", "VRT_SeriesEpisodes", "VRT_OTO", "RTL_Movies", "RTL_SeriesMaster", "RTL_SeriesEpisodes", "RTL_OTO", "FranceTV_Movies", "FranceTV_SeriesMaster", "FranceTV_SeriesEpisodes", "FranceTV_OTO", "ABGroup_Movies", "ABGroup_SeriesMaster", "ABGroup_SeriesEpisodes", "ABGroup_OTO", "Medialaan_Movies", "Medialaan_SeriesMaster", "Medialaan_SeriesEpisodes", "Medialaan_OTO", "KGVT_FOX_Movies", "KGVT_FOX_SeriesMaster", "KGVT_FOX_SeriesEpisodes", "KGVT_FOX_OTO", "AT32_Movies", "AT32_SeriesEpisodes", "AT32_SeriesMaster", "ATND_Movies", "ATND_SeriesEpisodes", "ATND_SeriesMaster", "TivoPlex_SeriesEpisodes", "TivoPlex_SeriesMaster", "TivoPlex_Movies", "TivoPlex_OTO", "TMDB_SeriesEpisodes", "TMDB_SeriesMaster", "TMDB_Movies", "TMDB_KGVT_SeriesEpisodes", "TMDB_KGVT_SeriesMaster", "GVIDI_Movies", "GVIDI_SeriesMaster", "GVIDI_SeriesEpisodes", "GVIDI_OTO", "MVP_Movies", "MVP_SeriesMaster", "MVP_SeriesEpisodes", "MVP", "HYPERLOCAL", "REDBOX_KGVT_SERIESMASTER", "REDBOX_KGVT_SERIESEPISODES", "REDBOX_KGVT_MOVIES", "SHOWTIME_KGVT_SERIESEPISODES", "SHOWTIME_KGVT_MOVIES", "TMDB_KGVT_Movies", "GVIDI", "Content_Movies"]
+    group_b: [ "Sling", "VRT_Movies", "VRT_SeriesMaster", "VRT_SeriesEpisodes", "VRT_OTO", "RTL_Movies", "RTL_SeriesMaster", "RTL_SeriesEpisodes", "RTL_OTO", "FranceTV_Movies", "FranceTV_SeriesMaster", "FranceTV_SeriesEpisodes", "FranceTV_OTO", "ABGroup_Movies", "ABGroup_SeriesMaster", "ABGroup_SeriesEpisodes", "ABGroup_OTO", "Medialaan_Movies", "Medialaan_SeriesMaster", "Medialaan_SeriesEpisodes", "Medialaan_OTO", "KGVT_FOX_Movies", "KGVT_FOX_SeriesMaster", "KGVT_FOX_SeriesEpisodes", "KGVT_FOX_OTO", "AT32_Movies", "AT32_SeriesEpisodes", "AT32_SeriesMaster", "ATND_Movies", "ATND_SeriesEpisodes", "ATND_SeriesMaster", "TivoPlex_SeriesEpisodes", "TivoPlex_SeriesMaster", "TivoPlex_Movies", "TivoPlex_OTO", "TMDB_SeriesEpisodes", "TMDB_SeriesMaster", "TMDB_Movies", "TMDB_KGVT_SeriesEpisodes", "TMDB_KGVT_SeriesMaster", "GVIDI_Movies", "GVIDI_SeriesMaster", "GVIDI_SeriesEpisodes", "GVIDI_OTO", "MVP_Movies", "MVP_SeriesMaster", "MVP_SeriesEpisodes", "MVP", "HYPERLOCAL", "REDBOX_KGVT_SERIESMASTER", "REDBOX_KGVT_SERIESEPISODES", "REDBOX_KGVT_MOVIES", "SHOWTIME_KGVT_SERIESEPISODES", "SHOWTIME_KGVT_MOVIES", "TMDB_KGVT_Movies", "GVIDI", "Content_Movies", "Content_SeriesEpisodes"]
     group_c: [ "Email" ]

@@ -2,20 +2,20 @@
 
 from __future__ import annotations
 
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional
 
 import math
 import base64
-import asyncio
 from datetime import datetime, timezone
 
 import httpx
 import pandas as pd
+from botocore.exceptions import ClientError
 
 from src.core.log import logger
 from src.settings.config import app_settings
 from src.db.postgresql.postgresql import postgresql_obj__xperi_db as pg
-from src.cloud_services.aws.aws_wrapper import AWSBotoWrapper
+from src.cloud_services.aws.aws_wrapper import aws__boto_wrapper
 
 from src.app.smartcrop.common.constants import CurrentState, Status
 from src.app.smartcrop.common.models import (
@@ -34,8 +34,6 @@ from src.app.smartcrop.common.models import (
     UpdateCroppedImageInfoRequest,
     User,
 )
-
-AWS_WRAPPER: Optional[AWSBotoWrapper] = None
 
 
 def _utc_now() -> datetime:
@@ -70,12 +68,19 @@ class ImageService(BaseService):
         cdn_settings = settings.get("cdn", {})
         self._upload_log = settings.get("logging", {}).get("upload_log_file")
 
-        self._s3_bucket, self._s3_directory = self._resolve_bucket_and_prefix()
-        self._s3_origin = (cdn_settings.get("origin_base_url") or "").rstrip("/")
+        bucket_path = "xperi-uat/web_extraction"
+        bucket_name, _, prefix = bucket_path.partition("/")
+        self._s3_bucket = "xperi-uat"
+        self._s3_directory = f"/{prefix}/smartcrop"
+
+        origin_fallback = f"https://{self._s3_bucket}.s3.amazonaws.com"
+        if self._s3_directory:
+            origin_fallback = f"{origin_fallback}/{self._s3_directory.strip('/')}"
+        self._s3_origin = (cdn_settings.get("origin_base_url") or origin_fallback).rstrip("/")
         self._s3_rewrite = (cdn_settings.get("rewrite_base_url") or self._s3_origin).rstrip("/")
 
-        if not self._s3_bucket or not self._s3_origin:
-            raise ValueError("Missing SmartCrop S3/CDN configuration in config.yml")
+        if not self._s3_origin:
+            raise ValueError("Unable to determine SmartCrop S3 origin URL")
 
     # ------------------------------------------------------------------ #
     # internal helpers
@@ -100,54 +105,52 @@ class ImageService(BaseService):
         return url
 
     @staticmethod
-    def _resolve_bucket_and_prefix() -> tuple[str, str]:
-        """Resolve SmartCrop bucket information from AWS configuration."""
-
-        service_accounts = app_settings.get("aws_config", {}).get("service_accounts", [])
-        bucket_path = ""
-        for account in service_accounts:
-            uat_cfg = account.get("uat", {})
-            if "smartcrop_bucket" in uat_cfg:
-                bucket_path = uat_cfg["smartcrop_bucket"]
-                break
-
-        if not bucket_path:
-            raise ValueError("smartcrop_bucket not configured under aws_config.service_accounts.uat")
-
-        bucket_path = bucket_path.rstrip("/")
-        if bucket_path.startswith("s3://"):
-            bucket_path = bucket_path[len("s3://") :]
-
-        bucket, prefix = (bucket_path.split("/", 1) + [""])[:2]
-        if prefix and not prefix.endswith("/"):
-            prefix = f"{prefix}/"
-        return bucket, prefix
-
-    @staticmethod
     def _image_filename(image_id: int, ratio: str) -> str:
         return f"{image_id}_Image_{ratio.replace(':', '_')}.jpg"
 
     async def _upload_base64_image(self, program_id: int, filename: str, payload: str) -> str:
         data = self._normalize_base64(payload)
         key = self._s3_key(program_id, filename)
+        # add unique current timestamp to avoid caching issues
+        timestamp = int(datetime.now(timezone.utc).timestamp())
+        key = f"{key}?t={timestamp}"
 
-        global AWS_WRAPPER  # noqa: PLW0603
-        if AWS_WRAPPER is None:
-            AWS_WRAPPER = AWSBotoWrapper()
-
-        await asyncio.to_thread(
-            AWS_WRAPPER.s3_client.put_object,
-            Bucket=self._s3_bucket,
-            Key=key,
-            Body=data,
-            ContentType="image/jpeg",
-            ACL="public-read",
-        )
-        url = self._origin_url(program_id, filename)
+        s3_client = aws__boto_wrapper.s3_client
+        put_kwargs = {
+            "Bucket": self._s3_bucket,
+            "Key": key,
+            "Body": data,
+            "ContentType": "image/jpeg",
+        }
+        try:
+            s3_client.put_object(**put_kwargs)
+        except ClientError as exc:
+            error = exc.response.get("Error", {}) if hasattr(exc, "response") else {}
+            code = (error.get("Code") or "").upper()
+            message = error.get("Message") or ""
+            if code in {"ACCESSDENIED", "INVALIDREQUEST"} and "ACL" in message:
+                logger.log_agnostic(
+                    level="WARNING",
+                    message=(
+                        "S3 bucket rejects ACLs; retrying upload without ACL | "
+                        f"bucket={self._s3_bucket}, key={key}, error_message={message}"
+                    ),
+                )
+                s3_client.put_object(**put_kwargs)
+            else:
+                logger.log_agnostic(
+                    level="ERROR",
+                    message=(
+                        "S3 upload failed | "
+                        f"bucket={self._s3_bucket}, key={key}, error={exc}"
+                    ),
+                )
+                raise
+        # url = self._origin_url(program_id, filename)
+        url = f"s3://{self._s3_bucket}/{key}"
         logger.log_agnostic(
             level="INFO",
-            message="Uploaded cropped image",
-            extra_fields={"program_id": program_id, "filename": filename, "key": key},
+            message=f"Uploaded cropped image key={key}",
         )
         return url
 
@@ -162,8 +165,10 @@ class ImageService(BaseService):
         except httpx.HTTPError as exc:
             logger.log_agnostic(
                 level="WARNING",
-                message="Unable to download image for base64 conversion",
-                extra_fields={"url": url, "error": str(exc)},
+                message=(
+                    "Unable to download image for base64 conversion | "
+                    f"url={url}, error={exc}"
+                ),
             )
             return None
 
@@ -238,7 +243,10 @@ class ImageService(BaseService):
         first_program = records[0]["link_object_id"]
         target = [row for row in records if row["link_object_id"] == first_program]
 
+        updated_ids: List[int] = []
         for row in target:
+            image_id = int(row["id"])
+            updated_ids.append(image_id)
             previous_state = int(row.get("currentstate") or 0)
             created_by = row.get("modifiedby") or row.get("createdby") or 0
             await self._execute(
@@ -256,13 +264,35 @@ class ImageService(BaseService):
                     "previous": previous_state,
                     "created_by": int(created_by),
                     "modified_by": int(user),
-                    "id": int(row["id"]),
+                    "id": image_id,
                 },
             )
 
+        if not updated_ids:
+            return []
+
+        placeholders = ", ".join(f":id_{idx}" for idx, _ in enumerate(updated_ids))
+        refreshed_df = await self._select(
+            f"""
+            SELECT *
+            FROM smartcrop_programimage
+            WHERE id IN ({placeholders})
+            ORDER BY link_object_id, id
+            """,
+            {f"id_{idx}": image_id for idx, image_id in enumerate(updated_ids)},
+        )
+        refreshed_records = self._records(refreshed_df)
+        if not refreshed_records:
+            return []
+
+        refreshed_lookup = {int(row["id"]): row for row in refreshed_records}
+
         responses: List[ImageInfoResponse] = []
-        for row in target:
-            resp = self._program_image_to_response(row)
+        for image_id in updated_ids:
+            refreshed_row = refreshed_lookup.get(image_id)
+            if not refreshed_row:
+                continue
+            resp = self._program_image_to_response(refreshed_row)
             if resp.image_url:
                 resp.base64_image = await self._download_base64(resp.image_url)
             responses.append(resp)
@@ -297,10 +327,12 @@ class ImageService(BaseService):
             )
             if not exists:
                 logger.log_agnostic(
-                    level="WARNING",
-                    message="Program image not found for cropped save",
-                    extra_fields={"program_image_id": request.id},
-                )
+                        level="WARNING",
+                        message=(
+                            "Program image not found for cropped save | "
+                            f"program_image_id={request.id}"
+                        ),
+                    )
                 return False
 
             has_crops = bool(request.cropped_images)
@@ -337,73 +369,101 @@ class ImageService(BaseService):
                 filename = self._image_filename(crop.image_id, crop.ratio)
                 image_url = await self._upload_base64_image(request.program_id, filename, crop.base64 or "")
 
-                await self._execute(
-                    """
-                    INSERT INTO smartcrop_aspectratioimages (
-                        programid,
-                        imageid,
-                        ratio,
-                        aspectsimageurl,
-                        status,
-                        language_id,
-                        image_type_id,
-                        publicurl,
-                        datecreated,
-                        datemodified,
-                        createdby,
-                        modifiedby,
-                        crop_image_width,
-                        crop_image_height,
-                        crop_image_position,
-                        crop_image_cropped_position
+                lookup = self._records(
+                    await self._select(
+                        """
+                        SELECT aspectratioid
+                        FROM smartcrop_aspectratioimages
+                        WHERE programid = :program_id
+                          AND imageid = :image_id
+                          AND ratio = :ratio
+                        LIMIT 1
+                        """,
+                        {
+                            "program_id": request.program_id,
+                            "image_id": crop.image_id,
+                            "ratio": crop.ratio,
+                        },
                     )
-                    VALUES (
-                        :program_id,
-                        :image_id,
-                        :ratio,
-                        :image_url,
-                        :status,
-                        :language_id,
-                        :image_type_id,
-                        :public_url,
-                        NOW(),
-                        NOW(),
-                        :user_id,
-                        :user_id,
-                        :crop_width,
-                        :crop_height,
-                        :crop_position,
-                        :crop_crop_position
-                    )
-                    ON CONFLICT (programid, imageid, ratio)
-                    DO UPDATE SET
-                        aspectsimageurl = EXCLUDED.aspectsimageurl,
-                        status = EXCLUDED.status,
-                        language_id = EXCLUDED.language_id,
-                        image_type_id = EXCLUDED.image_type_id,
-                        publicurl = EXCLUDED.publicurl,
-                        datemodified = NOW(),
-                        crop_image_width = EXCLUDED.crop_image_width,
-                        crop_image_height = EXCLUDED.crop_image_height,
-                        crop_image_position = EXCLUDED.crop_image_position,
-                        crop_image_cropped_position = EXCLUDED.crop_image_cropped_position
-                    """,
-                    {
-                        "program_id": request.program_id,
-                        "image_id": crop.image_id,
-                        "ratio": crop.ratio,
-                        "image_url": image_url,
-                        "status": crop.status,
-                        "language_id": crop.language_id or request.image_language_id,
-                        "image_type_id": crop.image_type_id or request.image_type_id,
-                        "public_url": image_url,
-                        "user_id": request.user_id,
-                        "crop_width": crop.crop_image_width,
-                        "crop_height": crop.crop_image_height,
-                        "crop_position": crop.crop_image_position,
-                        "crop_crop_position": crop.crop_image_cropped_position,
-                    },
                 )
+
+                params = {
+                    "program_id": request.program_id,
+                    "image_id": crop.image_id,
+                    "ratio": crop.ratio,
+                    "image_url": image_url,
+                    "status": crop.status,
+                    "language_id": crop.language_id or request.image_language_id,
+                    "image_type_id": crop.image_type_id or request.image_type_id,
+                    "public_url": image_url,
+                    "user_id": request.user_id,
+                    "crop_width": crop.crop_image_width,
+                    "crop_height": crop.crop_image_height,
+                    "crop_position": crop.crop_image_position,
+                    "crop_crop_position": crop.crop_image_cropped_position,
+                }
+
+                if lookup:
+                    await self._execute(
+                        """
+                        UPDATE smartcrop_aspectratioimages
+                        SET aspectsimageurl = :image_url,
+                            status = :status,
+                            language_id = :language_id,
+                            image_type_id = :image_type_id,
+                            publicurl = :public_url,
+                            datemodified = NOW(),
+                            modifiedby = :user_id,
+                            crop_image_width = :crop_width,
+                            crop_image_height = :crop_height,
+                            crop_image_position = :crop_position,
+                            crop_image_cropped_position = :crop_crop_position
+                        WHERE id = :aspect_id
+                        """,
+                        {**params, "aspect_id": lookup[0]["id"]},
+                    )
+                else:
+                    await self._execute(
+                        """
+                        INSERT INTO smartcrop_aspectratioimages (
+                            programid,
+                            imageid,
+                            ratio,
+                            aspectsimageurl,
+                            status,
+                            language_id,
+                            image_type_id,
+                            publicurl,
+                            datecreated,
+                            datemodified,
+                            createdby,
+                            modifiedby,
+                            crop_image_width,
+                            crop_image_height,
+                            crop_image_position,
+                            crop_image_cropped_position
+                        )
+                        VALUES (
+                            :program_id,
+                            :image_id,
+                            :ratio,
+                            :image_url,
+                            :status,
+                            :language_id,
+                            :image_type_id,
+                            :public_url,
+                            NOW(),
+                            NOW(),
+                            :user_id,
+                            :user_id,
+                            :crop_width,
+                            :crop_height,
+                            :crop_position,
+                            :crop_crop_position
+                        )
+                        """,
+                        params,
+                    )
 
         return True
 
@@ -829,16 +889,18 @@ class DashboardService(BaseService):
 
         logger.log_agnostic(
             level="INFO",
-            message="Provider list retrieved",
-            extra_fields={"page_number": page_number, "page_size": page_size},
+            message=(
+                "Provider list retrieved | "
+                f"page_number={page_number}, page_size={page_size}"
+            ),
         )
 
         return {
             "items": [item.model_dump() for item in page_items],
-            "current_page": page_number,
+            "page_number": page_number,
             "page_size": page_size,
             "total_pages": total_pages,
-            "total_count": total_count,
+            "total_records": total_count,
         }
 
 

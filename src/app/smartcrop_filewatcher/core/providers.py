@@ -114,7 +114,7 @@ class SlingProvider(BaseProvider):
 
     def read_excel(self, file_path: str, file_name: str, provider_name: str) -> InputList:
         try:
-            logger.log_agnostic("INFO", "Start reading sling file data.")
+            logger.log_agnostic("INFO", f"Start reading sling file {file_name} data.")
             df = read_excel_as_dataframe(file_path)
             records: List[InputFileModel] = []
             for _, row in df.iterrows():

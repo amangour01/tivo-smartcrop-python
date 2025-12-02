@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends
 from src.app.smartcrop.common.models import Providers, ResponseModel
 from src.app.smartcrop.core.services import DashboardService
 from src.common.responses import CustomJSONResponse
+from src.core.log import logger
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
@@ -31,7 +32,19 @@ async def totals(svc: DashboardService = Depends(get_dashboard_service)) -> Cust
         CustomJSONResponse: Envelope with totals
     """
 
-    data = await svc.get_totals()
+    logger.log_agnostic(level="INFO", message="Received dashboard totals request")
+    try:
+        data = await svc.get_totals()
+    except Exception as exc:  # noqa: BLE001
+        logger.log_agnostic(
+            level="ERROR",
+            message=f"Dashboard totals retrieval failed | error={exc}",
+        )
+        raise
+    logger.log_agnostic(
+        level="INFO",
+        message=f"Dashboard totals retrieval succeeded | has_data={bool(data)}",
+    )
     return CustomJSONResponse(ResponseModel(data=data.model_dump(by_alias=True)).model_dump())
 
 
@@ -56,5 +69,26 @@ async def provider_list(
 
     if provider and "?" in provider:
         provider = provider.replace("?", "&")
-    page = await svc.get_provider_list(pagenumber, pagesize, provider)
+    logger.log_agnostic(
+        level="INFO",
+        message=(
+            f"Received provider list request | "
+            f"page_number={pagenumber}, page_size={pagesize}, provider={provider}"
+        ),
+    )
+    try:
+        page = await svc.get_provider_list(pagenumber, pagesize, provider)
+    except Exception as exc:  # noqa: BLE001
+        logger.log_agnostic(
+            level="ERROR",
+            message=(
+                "Provider list retrieval failed | "
+                f"page_number={pagenumber}, page_size={pagesize}, provider={provider}, error={exc}"
+            ),
+        )
+        raise
+    logger.log_agnostic(
+        level="INFO",
+        message="Provider list retrieval succeeded"
+    )
     return CustomJSONResponse(ResponseModel(data=page).model_dump())

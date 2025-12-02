@@ -86,11 +86,10 @@ class BatchJobSettings:
         )
         logger.log_agnostic(
             level="INFO",
-            message="SmartCrop batch job settings loaded",
-            extra_fields={
-                "output_directory": str(settings.output_directory),
-                "rows_restriction": settings.rows_restriction,
-                "s3_access": settings.s3_access,
-            },
+            message=(
+                "SmartCrop batch job settings loaded | "
+                f"output_directory={settings.output_directory}, "
+                f"rows_restriction={settings.rows_restriction}, s3_access={settings.s3_access}"
+            ),
         )
         return settings

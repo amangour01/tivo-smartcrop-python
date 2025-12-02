@@ -99,31 +99,42 @@ All JSON responses (other than the report download stream) are wrapped in the sh
 
 #### Business Flow & Integrations
 - Services live in `src/app/smartcrop/core/services.py`. Handlers only orchestrate dependency injection and response wrapping.
-- Image workflows keep `smartcrop_programimage` and `smartcrop_aspectratioimages` in sync, driving Operator → QA → Completed state transitions while logging every lock/unlock.
-- Cropped images are uploaded to an S3 bucket resolved from `aws_config.service_accounts[].uat.smartcrop_bucket`; URLs are rewritten to `smartcrop_service.cdn.rewrite_base_url` for public use.
+- Image workflows keep `smartcrop_programimage` and `smartcrop_aspectratioimages` in sync, driving Operator -> QA -> Completed state transitions while logging every lock/unlock.
+- Status flags map to the enums in `src/app/smartcrop/common/constants.py`: `Status.OPERATOR (1)`, `Status.QA (2)`, `Status.COMPLETED (3)`, and `CurrentState` values (`0=new`, `1=in_progress`, `99=rejected`) are persisted alongside each programme row so the .NET-style workflow is preserved.
+- Cropped images are uploaded via `AWSBotoWrapper` to the bucket resolved from `aws_config.service_accounts[].uat.smartcrop_bucket`; URLs are rewritten against `smartcrop_service.cdn.rewrite_base_url` before responses are returned.
 - Lookup data is cached through simple `SELECT` statements against reference tables; reports and dashboard numbers rely on database views/functions.
+- User management encrypts passwords by combining a base64 salt with the plain text (see `_encrypt_password`) and stores role references through `_role_id_from_name`, keeping compatibility with the legacy schema.
 
 #### Tables, Views & Functions
 - **Core tables:** `smartcrop_programimage`, `smartcrop_aspectratioimages`, `smartcrop_role`, `smartcrop_rule`, `smartcrop_user`.
 - **Lookup tables:** `smartcrop_imagetype_lookup`, `smartcrop_imagelanguage_lookup`, `smartcrop_rejectreason_lookup`.
-- **Reporting views/functions:** `view_smartcrop_total`, `view_smartcrop_providerlist_total`, `public.fncroppedimagereports`.
+- **Reporting views/functions:** `view_smartcrop_total`, `view_smartcrop_providerlist_total`, `public.fncroppedimagereports` (used for both on-screen paging and XLSX exports).
 
 ### SmartCrop Filewatcher (`src/app/smartcrop_filewatcher`)
 Filewatcher automates pulling provider Excel manifests (S3 or SFTP), parsing the rows, and pushing them into the SmartCrop intake tables.
 
 #### Endpoints
 
-| Method | Path | Purpose | Workflow Highlights |
-| ------ | ---- | ------- | ------------------- |
-| POST | `/filewatcher/run-local?folder_path=` | Process local Excel drop folder. | Dispatches to `FileService.run_local_folder`, classifies files by prefix, and persists rows. |
-| POST | `/filewatcher/download-s3` | Pull from S3 sources. | Uses `S3Downloader` to pull configured prefixes into the processing directory. |
-| POST | `/filewatcher/download-sftp` | Pull from SFTP sources. | Uses `SFTPDownloader` (Paramiko) with proxy support to copy provider files locally. |
-| POST | `/filewatcher/batch/run` | Generate SmartCrop manifest from parsed data. | Wraps `BatchProcess`, which in turn uses `BatchFTPService` for SFTP uploads. |
+| Method | Path | Purpose | Request / Params | Typical Responses |
+| ------ | ---- | ------- | ---------------- | ----------------- |
+| POST | `/filewatcher/run-local?folder_path={path}` | Process local Excel drop folder. | Query string `folder_path` pointing to a readable local directory containing Excel files. | `{"status": "success"}` when rows persist; `{"status": "failed"}` if parsing or persistence raises an exception. |
+| POST | `/filewatcher/download-s3` | Pull new Excel files from S3 sources. | None. Sources are resolved from `app_settings.filewatcher.s3_sources`. | `{"status": "success"}` when at least one file downloads; `{"status": "no_files"}` when dedupe rejects every candidate. |
+| POST | `/filewatcher/download-sftp` | Pull new Excel files from SFTP sources. | None. Connection details come from `smartcrop_ftp_config`. | `{"status": "success"}` if any files transfer; `{"status": "no_files"}` when nothing new is found. |
+| POST | `/filewatcher/batch/run` | Generate SmartCrop manifest from parsed data. | None. Reads configuration from `smartcrop_filewatcher_batchjob`. | `{"status": "success", "rows": N, "file_name": "manifest.csv"}` when upload succeeds; `{"status": "no_records"}` if no rows qualified; `{"status": "csv_generation_failed"}` or `{"status": "upload_failed", "file_path": "..."}` on failure. |
 
 #### Workflow Overview
 - `FileService` chooses the processing directory from `processing_middleware.middleware[PROCESSING_MIDDLEWARE]` and classifies files with provider-specific readers (`PressSiteProvider`, `SlingProvider`, `EmailProvider`, etc.).
 - Parsed rows become `InputFileModel` objects and are bulk inserted into `smartcrop_inputfiles`; new programmes are derived into `smartcrop_programimage` with default states.
 - Batch sub-module (`core/batch_*`) reads aggregated rows, writes CSV manifests, and uploads them via configured transports.
+- Downloaders keep an audit trail in `smartcrop_upload_files`, normalise timestamps to UTC, and honour optional proxy settings (SFTP) so that mirrored infrastructure matches the legacy topology.
+
+#### Key Modules
+- `handlers/ingestion_handlers.py`: FastAPI router exposing the four endpoints above.
+- `core/file_service.py`: Orchestrates provider detection, reader selection, and persistence into the SmartCrop tables.
+- `core/downloaders.py`: Implements `S3Downloader` and `SFTPDownloader`, handling deduplication and optional proxy settings.
+- `core/data_service.py`: Persists parsed records to `smartcrop_inputfiles` and derives `smartcrop_programimage` rows.
+- `core/providers.py`: Provider-specific Excel readers that map raw spreadsheets into `InputFileModel` instances.
+- `core/batch_process.py`: Generates the provider manifest CSV and uploads it using `BatchS3Service` or `BatchFTPService`.
 
 #### Tables & Views
 - **Landing:** `smartcrop_upload_files` (download dedupe), `smartcrop_inputfiles`.
@@ -139,10 +150,12 @@ Filewatcher automates pulling provider Excel manifests (S3 or SFTP), parsing the
 - `smartcrop_filewatcher_settings.provider_file_type.group_[abc]` controls filename prefixes mapped to providers.
 - `processing_middleware.local_filesystem.root_path` is the fallback when no middleware override is set.
 - `smartcrop_service.cdn.origin_base_url` and `rewrite_base_url` are reused when rewriting asset URLs inside batch CSV rows.
+- `smartcrop_filewatcher_batchjob.rows_restriction` (default from config) caps nightly manifest exports and mirrors the .NET behaviour of excluding duplicate image IDs when the cap is exceeded.
 
 #### Logging & Monitoring
 - Every download, parse, and persistence step logs through `src/core/log.py::logger.log_agnostic`, making it easy to trace runs in CloudWatch or local `logs/`.
 - Deduplication and parsing decisions emit `DEBUG` logs to help diagnose skipped files or malformed rows.
+- Batch runs log the provider, row counts, and upload destinations so you can reconcile nightly manifests without querying the database.
 
 #### Running Locally
 1. Set `DEPLOYMENT_CONFIG__SERVER=dev` and start the API (`python start_app.py`).
@@ -151,7 +164,7 @@ Filewatcher automates pulling provider Excel manifests (S3 or SFTP), parsing the
 4. Inspect `smartcrop_upload_files`, `smartcrop_inputfiles`, and `smartcrop_programimage` to confirm ingestion.
 
 #### Troubleshooting Tips
-- `{"status": "no_files"}` from download endpoints means dedupe rejected all candidates—check `smartcrop_upload_files`.
+- `{"status": "no_files"}` from download endpoints means dedupe rejected all candidates; check `smartcrop_upload_files`.
 - Provider mismatch logs indicate the filename prefix did not align with any configured group.
 - Parsing errors usually stem from header mismatches; enable DEBUG logging to inspect per-row failures.
 
@@ -160,14 +173,15 @@ This module builds the nightly manifest that the legacy downstream systems consu
 
 #### Endpoint
 
-| Method | Path | Purpose | Workflow Highlights |
-| ------ | ---- | ------- | ------------------- |
-| POST | `/batchjob/run` | Execute batch export. | `BatchJobRunner` pulls rows via `BatchJobDataService`, writes a timestamped CSV, uploads to S3 or SFTP, and updates programme rows with the emitted filename. |
+| Method | Path | Purpose | Request / Params | Typical Responses |
+| ------ | ---- | ------- | ---------------- | ----------------- |
+| POST | `/batchjob/run` | Execute nightly SmartCrop batch export. | None. Uses configuration from `smartcrop_filewatcher_batchjob`. | `{"status": "completed", "rows_exported": N, "destinations": ["s3-key" \| "sftp"], "filename": "Name.csv"}` on success; `{"status": "no_data"}` when no rows qualify. |
 
 #### Workflow Overview
 - `BatchJobRunner` reads configuration from `smartcrop_filewatcher_batchjob` (output directory, view/table names, row restriction, transfer targets).
 - `BatchJobDataService.collect_rows` enriches export rows, rewriting image URLs to the CDN and resolving missing image type metadata.
-- `BatchJobDataAccess.update_output_filenames` stamps `smartcrop_programimage` with the exported filename and handles QA/operator status transitions when QA is disabled.
+- `BatchJobDataAccess._apply_row_restriction` mirrors the legacy rule of emitting only `rows_restriction` rows while avoiding duplicate `imageid` entries leaked by the view.
+- `BatchJobDataAccess.update_output_filenames` stamps `smartcrop_programimage` with the exported filename and handles QA/operator status transitions when QA is disabled (respecting `qc` role state).
 - Transfers are handled by `S3TransferService` (AWS Boto client) and `SftpTransferService` (Paramiko), both logging each upload.
 
 #### Tables & Views
@@ -176,7 +190,7 @@ This module builds the nightly manifest that the legacy downstream systems consu
 
 #### FTP & Storage Notes
 - S3 bucket/prefix reuse the `aws_config.service_accounts[].uat.smartcrop_bucket` path.
-- SFTP output and audit directories come from `smartcrop_ftp_config.directories` with ports supplied by `smartcrop_ftp_config.ports.output|audit`.
+- SFTP output and audit directories come from `smartcrop_ftp_config.directories` with ports supplied by `smartcrop_ftp_config.ports.output|audit`; the job can optionally send a copy to the audit channel when configured.
 - Usernames/passwords are stored base64 encoded in `smartcrop_ftp_config.credentials`.
 
 ### SmartCrop Dump Data (`src/app/smartcrop_dumpdata`)
@@ -184,18 +198,20 @@ Dump Data exports ad-hoc CSV snapshots for reporting and auditing.
 
 #### Endpoint
 
-| Method | Path | Purpose | Workflow Highlights |
-| ------ | ---- | ------- | ------------------- |
-| POST | `/dumpdata/run?date_range={1-30}` | Generate exports. | `DumpDataService.run` executes SQL for programme, aspect, summary, and audit datasets, writes CSVs under `smartcrop_dumpdata.local_path`, then uploads primary files to the SFTP output directory and audit files to the audit directory. |
+| Method | Path | Purpose | Request / Params | Typical Responses |
+| ------ | ---- | ------- | ---------------- | ----------------- |
+| POST | `/dumpdata/run?date_range={1-30}` | Generate SmartCrop dump CSVs for downstream reporting. | Query string `date_range` (integer, 1-30 days, default 1) controlling the reporting window. | `{"status": "completed", "files_uploaded": ["Program_20231115120000.csv", ...]}` - filenames are also pushed to the configured SFTP directories (primary and audit). |
 
 #### Workflow Overview
 - Configuration merges `smartcrop_dumpdata` (local paths & filenames) with `smartcrop_ftp_config` (shared FTP credentials).
 - SQL sources include `vwProgramImage`, `vwAspectRatioImages`, `smartcrop_reports(date_range)`, and `programimage_audit_reports(date_range)`.
 - Each CSV is logged and removed locally after successful SFTP upload.
+- CSV creation relies on pandas `DataFrame.to_csv`, so column naming and ordering stays consistent with the views/functions exposed by the database.
 
 #### FTP & Storage Notes
 - Uses the same SFTP host as Filewatcher/Batch with optional distinct audit port/directory.
 - Credentials are decoded from base64 on the fly before opening the Paramiko SFTP session.
+- Non-audit exports land in `smartcrop_ftp_config.directories.output`, while audit files route to `directories.audit` (with `ports.audit` if supplied).
 
 #### Tables & Views
 - Views/functions: `vwProgramImage`, `vwAspectRatioImages`, `smartcrop_reports`, `programimage_audit_reports`.
@@ -354,80 +370,3 @@ Key Directories:
   - **aws/**: AWS-specific test modules
 
 - **utils/**: General utility functions
-
-
-
-## API Endpoints
-
-### SmartCrop Filewatcher
-
-| Method | Path | Handler | Description | Notes |
-| --- | --- | --- | --- | --- |
-| POST | `/filewatcher/run-local` | `run_local` (`src/app/smartcrop_filewatcher/handlers/ingestion_handlers.py`) | Process Excel files that already exist on disk. | Requires query parameter `folder_path` pointing to a local directory accessible by the service. Returns `{"status": "success"}` or `{"status": "failed"}`. |
-| POST | `/filewatcher/download-s3` | `download_s3` | Lists configured S3 prefixes, downloads new Excel files, and records them in `smartcrop_upload_files`. | Response is `{"status": "success"}` when at least one file downloads, otherwise `{"status": "no_files"}`. |
-| POST | `/filewatcher/download-sftp` | `download_sftp` | Connects to configured SFTP sources, pulls new Excel files, and records them in `smartcrop_upload_files`. | Response is `{"status": "success"}` or `{"status": "no_files"}` depending on download activity. |
-
-## SmartCrop Filewatcher Module
-
-### Purpose and Context
-
-The SmartCrop Filewatcher module ingests provider spreadsheets into the SmartCrop data pipeline. It mirrors legacy .NET services by downloading Excel files from external sources, parsing provider-specific schemas, and persisting normalized records to PostgreSQL tables used by downstream image-processing jobs.
-
-### End-to-End Workflow
-
-1. **Acquisition** – `S3Downloader` and `SFTPDownloader` copy Excel files into the local processing directory configured under `processing_middleware` and record each successful download in `smartcrop_upload_files`.
-2. **Local Processing** – `FileService.run_local_folder` scans the working directory, matches each filename to a provider implementation, and converts rows into `InputFileModel` objects.
-3. **Persistence & Derivation** – `DataService.save_data` batches records into `smartcrop_inputfiles`, then derives missing rows for `smartcrop_programimage` so image jobs can reference newly ingested metadata.
-
-### Module Breakdown
-
-- **Handlers**
-  - `src/app/smartcrop_filewatcher/handlers/ingestion_handlers.py` – Exposes the three FastAPI endpoints listed above. Instantiates core services on demand and returns simple JSON status payloads.
-- **Core**
-  - `src/app/smartcrop_filewatcher/core/downloaders.py` – Implements `S3Downloader` and `SFTPDownloader`. Uses `boto3` and `paramiko` respectively, ensures idempotency via `smartcrop_upload_files`, and normalizes timestamps through `_normalize_created_at`.
-  - `src/app/smartcrop_filewatcher/core/file_service.py` – Orchestrates an ingestion run. Resolves the local staging directory from `app_settings`, picks provider readers based on filename prefixes, and hands parsed records to `DataService`.
-  - `src/app/smartcrop_filewatcher/core/data_service.py` – Handles all database writes. Converts provider output into pandas DataFrames, enforces numeric coercions, inserts into `smartcrop_inputfiles`, and back-fills `smartcrop_programimage`.
-  - `src/app/smartcrop_filewatcher/core/providers.py` – Contains provider-specific Excel parsers (`PressSiteProvider`, `TMDBProvider`, `SlingProvider`, `EmailProvider`). Each implements `read_excel` and returns a list of `InputFileModel` rows using helper utilities.
-  - `src/app/smartcrop_filewatcher/core/typing_aliases.py` – Defines shared type aliases such as `InputList` for improved readability across provider classes.
-- **Common**
-  - `src/app/smartcrop_filewatcher/common/constants.py` – Houses reusable constants like `RIGHTS_NAME_DEFAULT` and `IMAGE_NOTES_DEFAULT`.
-  - `src/app/smartcrop_filewatcher/common/models.py` – Declares the `InputFileModel` dataclass with the full schema required by SmartCrop ingestion (mirrors legacy .NET `InputFileModel`).
-- **Utilities**
-  - `src/app/smartcrop_filewatcher/utils/excel_utils.py` – Wraps pandas Excel loading (`read_excel_as_dataframe`) and safe cell extraction (`get_column_value`) used by provider readers.
-- **Integration Points**
-  - `src/core/log.py` – Supplies the `logger.log_agnostic` interface leveraged throughout the module for structured logging.
-  - `src/db/postgresql/postgresql.py` – Exposes `postgresql_obj__xperi_db`, used for deduplication checks (`check_entry_exists`), SQL execution, and bulk inserts.
-  - `src/settings/config.py` – Loads `app_settings`, including SmartCrop-specific `processing_middleware` directories and source definitions for S3/SFTP.
-  - `src/cloud_services/aws/storage_utils.py` – Provides S3 helpers referenced by `FileService` when additional AWS interactions are required.
-
-### Data Persistence
-
-- **`smartcrop_upload_files`** – Tracks downloaded files. Inserted via `_insert_smartcrop_upload_files_if_new`, ensuring each `(filename, created_at)` pair is unique before downloading from S3/SFTP.
-- **`smartcrop_inputfiles`** – Primary landing table for parsed rows. Populated in bulk with `DataService.save_data`.
-- **`smartcrop_programimage`** – Derived table populated with rows that do not yet exist for `inputfileref`. DataService appends defaults for state, audit fields, and timestamps to match legacy expectations.
-
-### Configuration Keys
-
-- `processing_middleware.middleware[PROCESSING_MIDDLEWARE].root_path` and `folder_name` define where the module stages files locally; `PROCESSING_MIDDLEWARE` defaults to `ec2_instance`.
-- `processing_middleware.local_filesystem.root_path` provides the fallback directory used by downloaders when no override is supplied.
-- `filewatcher.s3_sources` and `filewatcher.sftp_sources` (within `app_settings`) enumerate source-specific connection details such as prefixes, credentials, and optional proxy settings.
-
-### Logging and Monitoring
-
-- Each major step logs at `INFO` level (start/end of download cycles, per-file outcomes) with `DEBUG` entries capturing decisions like deduplication checks and skipped files.
-- Errors are recorded via `logger.log_agnostic("ERROR", ...)` alongside JSON-serialized tracebacks when present, making it easier to trace failures in CloudWatch or local log files under `logs/`.
-
-### Running Locally
-
-1. Start the FastAPI application through `python start_app.py` (ensure `DEPLOYMENT_CONFIG__SERVER=dev`).
-2. Confirm database credentials and SmartCrop tables (`smartcrop_upload_files`, `smartcrop_inputfiles`, `smartcrop_programimage`) exist.
-3. Use an HTTP client (e.g., curl, Postman) to invoke the desired endpoint:
-   - Trigger downloads from S3 or SFTP to populate the staging directory.
-   - Run `/filewatcher/run-local?folder_path=/path/to/staging` to parse and persist Excel content.
-4. Monitor logs and database tables to verify ingestion results and troubleshoot using the debug statements outlined above.
-
-### Troubleshooting Tips
-
-- Responses of `{"status": "no_files"}` indicate that no new Excel files passed the deduplication check; inspect `smartcrop_upload_files` to confirm existing entries.
-- If provider matching fails, ensure filenames follow the expected prefixes defined in `FileService.group_a/group_b/group_c`.
-- For parsing errors, enable DEBUG logging to review per-row extraction and confirm column headers align with provider expectations (case-sensitive after trimming).
